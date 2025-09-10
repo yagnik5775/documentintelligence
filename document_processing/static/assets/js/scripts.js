@@ -54,17 +54,23 @@ async function queryDocument(question, docId = null) {
             })
         });
         
+        const data = await response.json();
+
         if (!response.ok) {
-            const error = await response.json();
-            throw new Error(error.error || "Query failed");
+            throw new Error(data.error || "Query failed");
         }
-        
-        return await response.json();
+
+        console.log("AI service raw response:", data);
+
+        // 🔑 Return whichever field backend sends
+        return data.answer || data.message || data.response || data.output || JSON.stringify(data);
+
     } catch (error) {
         console.error('Query error:', error);
         throw error;
     }
 }
+
 
 async function analyzeDocument(docId) {
     const csrfToken = document.querySelector('[name=csrfmiddlewaretoken]')?.value;

@@ -142,59 +142,43 @@ def dashboard(request):
 def uploadDocument(request):
     if request.method == 'POST':
         form = PDFUploadForm(request.POST, request.FILES)
-
         if form.is_valid():
             try:
                 document = form.save(commit=False)
                 document.user = request.user
 
                 if not document.pdf_file.name.lower().endswith('.pdf'):
-                    return JsonResponse({
-                        'success': False,
-                        'error': 'Only PDF files are allowed'
-                    }, status=400)
+                    messages.error(request, "Only PDF files are allowed")
+                    return redirect("upload")  # or wherever your upload form lives
 
                 if document.pdf_file.size > 10 * 1024 * 1024:
-                    return JsonResponse({
-                        'success': False,
-                        'error': 'File size should not exceed 10MB'
-                    }, status=400)
-
-                document.save()  # Save first to get document.id
-
-                full_path = document.pdf_file.path
-                chunk_metadata, index = process_new_document(full_path, document.id)  # Pass doc_id here
-
-
-                # Process chunks and index bytes as you do
-                clean_chunks = [{k: v.replace('\x00', '') if isinstance(v, str) else v for k, v in chunk.items()} for chunk in chunk_metadata]
-
-                document.chunk_metadata = json.dumps(clean_chunks)
-                document.faiss_index = index  # assuming this is bytes
+                    messages.error(request, "File size should not exceed 10MB")
+                    return redirect("upload")
 
                 document.save()
+                full_path = document.pdf_file.path
+                chunk_metadata, index = process_new_document(full_path, document.id)
 
-                return JsonResponse({
-                    'success': True,
-                    'document': {   
-                        'id': document.id,
-                        'name': document.file_name,
-                        'url': document.pdf_file.url,
-                        'uploadedAt': document.uploaded_at.strftime("%b %d, %Y")
-                    },
-                    'redirectUrl': reverse('dashboard')
-                })
+                # clean metadata
+                clean_chunks = [{k: v.replace('\x00', '') if isinstance(v, str) else v
+                                 for k, v in chunk.items()} for chunk in chunk_metadata]
+
+                document.chunk_metadata = json.dumps(clean_chunks)
+                document.faiss_index = index
+                document.save()
+
+                messages.success(request, "Document uploaded successfully")
+                return redirect("dashboard")   # <--- full reload to dashboard
 
             except Exception as e:
                 logger.exception(f"Document upload failed: {str(e)}")
-                return JsonResponse({
-                    'success': False,
-                    'error': str(e)
-                }, status=500)
+                messages.error(request, f"Upload failed: {str(e)}")
+                return redirect("upload")
 
-        return JsonResponse({'success': False, 'error': 'Invalid form data'}, status=400)
+        messages.error(request, "Invalid form data")
+        return redirect("upload")
 
-    # For GET requests, just render the form, don't return chunk_metadata or index
+    # GET request = show upload form
     form = PDFUploadForm()
     return render(request, 'upload_pdf.html', {'form': form})
 
@@ -229,14 +213,22 @@ def uploadSuccess(request):
 @login_required
 def allDocuments(request):
     documents = UploadedPDF.objects.filter(user=request.user).order_by('-uploaded_at')
-    return JsonResponse({
-        'success': True,
-        'documents': [{
-            'id': doc.id,
-            'fileName': doc.file_name,
-            'uploadedAt': doc.uploaded_at.strftime("%Y-%m-%dT%H:%M:%SZ")
-        } for doc in documents]
-    })
+
+    # ---- Only required change starts here ----
+    if request.headers.get("accept") == "application/json":
+        return JsonResponse({
+            'success': True,
+            'documents': [{
+                'id': doc.id,
+                'fileName': doc.file_name,
+                'uploadedAt': doc.uploaded_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+            } for doc in documents]
+        })
+    else:
+        from django.shortcuts import render
+        return render(request, "dashboard.html", {"documents": documents})
+    # ---- Only required change ends here ----
+
 
 
 @login_required
@@ -432,7 +424,7 @@ def askAi(request):
         # --- General Knowledge Fallback ---
         try:
             ai_response = grok_client.chat.completions.create(
-                model="llama3-8b-8192",
+                model="llama-3.1-8b-instant",
                 messages=[
                     {"role": "system", "content": "Helpful AI assistant. Concise, accurate answers."},
                     {"role": "user", "content": question}
@@ -485,7 +477,6 @@ def analyzePdf(request, docId):
 
         print(f"Embeddings shape: {embeddings.shape}")  # Verify the shape of embeddings
 
-        # embeddings = np.array(embeddings, dtype=np.float32)  # Critical: ensure float32
         embedding_matrix = np.array(embeddings).astype('float32')
         
         # 4. Create and save FAISS index
@@ -494,47 +485,51 @@ def analyzePdf(request, docId):
         index.add(embeddings)
 
         print(f"Index dimension: {dimension}, Embeddings type: {embeddings.dtype}")
-
-
         print(f"Number of vectors in the index: {index.ntotal}")
 
-        
         # Serialize properly
         document.faiss_index = faiss.serialize_index(index).tobytes()
         
-        # # Save metadata
-        # document.chunk_metadata = json.dumps([{
-        #     "doc_id": docId,
-        #     "text": chunk,
-        #     "page": (i // 3) + 1,
-        #     "embedding_shape": embeddings[i].shape  # Store shape for verification
-        # } for i, chunk in enumerate(chunks)])
-        
+        # Save metadata
         chunk_metadata = [{
                 "doc_id": docId,
                 "text": chunk,
-                "page": (i // 3) + 1,  # Assuming page is based on chunk indexing
-                "embedding_shape": embeddings[i].shape  # Store embedding shape for debugging
+                "page": (i // 3) + 1,
+                "embedding_shape": embeddings[i].shape
             } for i, chunk in enumerate(chunks)]
 
-
-        print(f"Chunk metadata: {chunk_metadata[:5]}")  # Print first 5 metadata entries for inspection
-
+        print(f"Chunk metadata: {chunk_metadata[:5]}")  
 
         document.save()
         
-        return JsonResponse({
-            'success': True,
-            'message': f'Processed {len(chunks)} chunks',
-            'embedding_shape': embeddings.shape
-        })
+        # ---- Only required change starts here ----
+        if request.headers.get("accept") == "application/json":
+            return JsonResponse({
+                'success': True,
+                'message': f'Processed {len(chunks)} chunks',
+                'embedding_shape': embeddings.shape
+            })
+        else:
+            from django.contrib import messages
+            from django.shortcuts import redirect
+            messages.success(request, f"Processed {len(chunks)} chunks successfully")
+            return redirect("dashboard")
+        # ---- Only required change ends here ----
         
     except Exception as e:
         logger.exception(f"PDF analysis failed: {str(e)}")
-        return JsonResponse({
-            'success': False,
-            'error': str(e)
-        }, status=500)
+        
+        if request.headers.get("accept") == "application/json":
+            return JsonResponse({
+                'success': False,
+                'error': str(e)
+            }, status=500)
+        else:
+            from django.contrib import messages
+            from django.shortcuts import redirect
+            messages.error(request, f"Analyze failed: {str(e)}")
+            return redirect("dashboard")
+
 
 @login_required
 def profile(request):

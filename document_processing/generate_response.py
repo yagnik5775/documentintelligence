@@ -21,10 +21,10 @@ If unsure, say: "I'm not sure based on the provided info."
 """
 
     response = client.chat.completions.create(
-        model="llama3-8b-8192",  # valid Groq model
+        model="llama-3.1-8b-instant",  # valid Groq model
         messages=[
             {"role": "system", "content": "You are an intelligent assistant."},
-            {"role": "user", "content": prompt}
+            {"role": "user", "content": prompt.strip()}
         ],
         temperature=0.3,
         max_tokens=150,
@@ -35,7 +35,7 @@ If unsure, say: "I'm not sure based on the provided info."
 # Optional quick test
 if __name__ == "__main__":
     resp = client.chat.completions.create(
-        model="llama3-8b-8192",
+        model="llama-3.1-8b-instant",
         messages=[{"role": "user", "content": "Test"}],
         max_tokens=10
     )
